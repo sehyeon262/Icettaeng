@@ -4,7 +4,8 @@ import { createClass, getClasses, getSpecificClass, deleteClassAPI, ClassDto } f
 interface ClassState {
   items: ClassDto[];
   selectedClassId: number | null;
-  selectedClassDetail: any | null;
+  selectedClassDetail: ClassDto | null;
+  detailRequest: { requestId: string; classId: number } | null;
   loading: boolean;
   success: boolean;
   error: string | null;
@@ -14,6 +15,7 @@ const initialState: ClassState = {
   items: [],
   selectedClassId: null,
   selectedClassDetail: null,
+  detailRequest: null,
   loading: false,
   success: false,
   error: null,
@@ -79,6 +81,11 @@ const classSlice = createSlice({
   initialState,
   reducers: {
     selectClass: (state, action: PayloadAction<number>) => {
+      if (state.detailRequest && state.detailRequest.classId !== action.payload) {
+        state.detailRequest = null;
+        state.loading = false;
+      }
+      if (state.selectedClassId !== action.payload) state.selectedClassDetail = null;
       state.selectedClassId = action.payload;
       console.log("💾 [Redux] 반 선택됨:", action.payload);
     },
@@ -118,16 +125,26 @@ const classSlice = createSlice({
         state.error = action.payload as string;
       })
       // 상세 조회
-      .addCase(fetchClassDetail.pending, (state) => {
+      .addCase(fetchClassDetail.pending, (state, action) => {
+        // A → B → A 순서로 선택해도 첫 번째 A와 마지막 A의 응답을 구분한다.
+        state.detailRequest = { requestId: action.meta.requestId, classId: action.meta.arg };
         state.loading = true;
         state.error = null;
       })
       .addCase(fetchClassDetail.fulfilled, (state, action) => {
+        if (state.detailRequest?.requestId !== action.meta.requestId) return;
+        state.detailRequest = null;
         state.loading = false;
-        state.selectedClassId = action.payload.classId; 
+        if (action.payload?.classId !== action.meta.arg) {
+          state.error = '선택한 반과 조회한 반의 정보가 일치하지 않습니다.';
+          return;
+        }
+        state.selectedClassId = action.meta.arg;
         state.selectedClassDetail = action.payload;
       })
       .addCase(fetchClassDetail.rejected, (state, action) => {
+        if (state.detailRequest?.requestId !== action.meta.requestId) return;
+        state.detailRequest = null;
         state.loading = false;
         state.error = action.payload as string;
       })
@@ -136,7 +153,12 @@ const classSlice = createSlice({
         state.error = null;
       })
       .addCase(deleteClass.fulfilled, (state, action) => {
-        state.loading = false;
+        if (state.selectedClassId === action.payload) {
+          state.selectedClassId = null;
+          state.selectedClassDetail = null;
+        }
+        if (state.detailRequest?.classId === action.payload) state.detailRequest = null;
+        state.loading = Boolean(state.detailRequest);
         // 삭제 성공 시 목록에서 해당 ID를 가진 반을 즉시 제거
         state.items = state.items.filter((item) => item.classId !== action.payload);
       })

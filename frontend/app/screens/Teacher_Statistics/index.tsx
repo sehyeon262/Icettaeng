@@ -5,12 +5,13 @@ import { useDispatch, useSelector } from 'react-redux'
 
 import { AppDispatch, RootState } from 'app/store/stores'
 import {
+  clearStatistics,
   fetchDailyStatistics,
   fetchWeeklyStatistics,
   fetchMonthlyStatistics,
   fetchSubjectStatistics
 } from 'app/store/slices/statisticsSlice'
-import { getStudentDetail, getStudentXp, StudentXpResponse } from '../../services/studentService'
+import { getStudentDetail, type StudentDetail } from '../../services/studentService'
 
 import LeftSidebar from '../../components/Menu/LeftSidebar'
 import StatisticsHeader from '../../components/Menu/StatisticsHeader'
@@ -28,33 +29,50 @@ import DropdownCalendarModal from './DropdownCalendarModal'
 
 type StatisticsView = ViewType | 'daily'
 
-interface StudentBasic {
+interface StudentStatisticsProps {
+  classId: number
   studentId: number
-  name: string
-  studentNumber: number
-  deviceUuid: string
+  hideSidebar: boolean
 }
 
+const parseRouteId = (value: string | undefined) => {
+  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return null
+  const id = Number(value)
+  return Number.isSafeInteger(id) ? id : null
+}
 
-const index = () => {
-  const dispatch = useDispatch<AppDispatch>();
-  const { studentId, classId, hideSidebar } = useLocalSearchParams<{
-    studentId: string
-    classId: string
+const TeacherStatisticsScreen = () => {
+  const params = useLocalSearchParams<{
+    studentId?: string
+    classId?: string
     hideSidebar?: string
   }>()
 
-  const parsedStudentId = Number(studentId)
-  const parsedClassId = Number(classId)
-  const shouldHideSidebar = hideSidebar === 'true'
+  const classId = parseRouteId(params.classId)
+  const studentId = parseRouteId(params.studentId)
+  if (classId === null || studentId === null) {
+    return (
+      <View style={styles.center}>
+        <Text>학급과 학생을 다시 선택해 주세요.</Text>
+      </View>
+    )
+  }
 
-  console.log('📍 현재 파라미터 상태:', { studentId, classId });
+  // 학생이 바뀌면 이전 이름과 경험치 창을 함께 비우고 새로 조회한다.
+  return (
+    <StudentStatistics
+      key={`${classId}:${studentId}`}
+      classId={classId}
+      studentId={studentId}
+      hideSidebar={params.hideSidebar === 'true'}
+    />
+  )
+}
 
-  const [student, setStudent] = useState<StudentBasic | null>(null)
-  const [studentLoading, setStudentLoading] = useState(true)
+const StudentStatistics = ({ classId, studentId, hideSidebar }: StudentStatisticsProps) => {
+  const dispatch = useDispatch<AppDispatch>()
+  const [student, setStudent] = useState<StudentDetail | null>(null)
   const [studentError, setStudentError] = useState<string | null>(null)
-
-  const [xpInfo, setXpInfo] = useState<StudentXpResponse | null>(null)
 
   const { daily, weekly, monthly, subjects } =
     useSelector((state: RootState) => state.statistics)
@@ -72,48 +90,31 @@ const index = () => {
   const [isExpModalVisible, setExpModalVisible] = useState(false)
 
 
-  /** 학생 상세 조회 */
+  /** 학생 상세 조회. 경험치와 지급 기록은 경험치 창에서 조회한다. */
   useEffect(() => {
-    if (!studentId || !classId) return
-    const fetchStudent = async () => {
-
-      console.log('📡 [학생 상세 조회 요청]', {
-        classId,
-        studentId,
-      })
-
-      try {
-        setStudentLoading(true)
-        const data = await getStudentDetail(Number(classId), Number(studentId))
-        console.log('✅ [학생 상세 조회 성공]', data)
-
+    let active = true
+    dispatch(clearStatistics())
+    getStudentDetail(classId, studentId)
+      .then((data) => {
+        if (!active) return
+        if (
+          data?.studentId !== studentId ||
+          typeof data.name !== 'string' ||
+          !data.name.trim() ||
+          !Number.isSafeInteger(data.studentNumber)
+        ) {
+          setStudentError('선택한 학생과 일치하는 정보를 확인할 수 없습니다.')
+          return
+        }
         setStudent(data)
-      } catch (e) {
-        console.error('❌ [학생 상세 조회 실패]', e)
-        setStudentError('학생 정보를 불러오지 못했습니다.')
-      } finally {
-        setStudentLoading(false)
-      }
+      })
+      .catch(() => {
+        if (active) setStudentError('학생 정보를 불러오지 못했습니다.')
+      })
+    return () => {
+      active = false
     }
-    fetchStudent()
-  }, [studentId, classId])
-
-
-  /** XP / 레벨 조회 */
-  useEffect(() => {
-    if (!studentId || !classId) return
-    const fetchXp = async () => {
-      try {
-        const data = await getStudentXp(Number(classId), Number(studentId))
-        console.log('🎯 학생 XP 조회 응답:', data)
-        setXpInfo(data)
-      } catch (e) {
-        console.error('❌ XP 조회 실패', e)
-      }
-    }
-
-    fetchXp()
-  }, [studentId, classId])
+  }, [classId, studentId, dispatch])
 
 
   /** 통계 API */
@@ -138,16 +139,15 @@ const index = () => {
 
   /** 월간 */
   useEffect(() => {
-    if (studentId && classId) {
-      dispatch(
-        fetchMonthlyStatistics({
-          groupId: Number(classId),
-          studentId: Number(studentId),
-          month: formatYYYYMM(year, month),
-        })
-      )
-    }
-  }, [year, month, studentId, classId])
+    const task = dispatch(
+      fetchMonthlyStatistics({
+        groupId: classId,
+        studentId,
+        month: formatYYYYMM(year, month),
+      })
+    )
+    return () => task.abort()
+  }, [year, month, studentId, classId, dispatch])
 
   /** 주간 */
   useEffect(() => {
@@ -155,61 +155,56 @@ const index = () => {
       setSelectedWeek(getWeekFromDate(new Date()))
     }
     if (view === 'weekly' && selectedWeek) {
-      dispatch(
+      const task = dispatch(
         fetchWeeklyStatistics({
-          groupId: Number(classId),
-          studentId: Number(studentId),
+          groupId: classId,
+          studentId,
           startDate: formatYYYYMMDD(selectedWeek.start),
         })
       )
+      return () => task.abort()
     }
-  }, [view, selectedWeek])
+  }, [view, selectedWeek, studentId, classId, dispatch])
 
   /** 일간 */
   useEffect(() => {
     if (view === 'daily' && selectedDate) {
-      dispatch(
+      const task = dispatch(
         fetchDailyStatistics({
-          groupId: Number(classId),
-          studentId: Number(studentId),
+          groupId: classId,
+          studentId,
           date: selectedDate,
         })
       )
+      return () => task.abort()
     }
-  }, [view, selectedDate])
+  }, [view, selectedDate, studentId, classId, dispatch])
 
   /** 과목별 */
   useEffect(() => {
     if (view === 'subject') {
-      dispatch(
+      const task = dispatch(
         fetchSubjectStatistics({
-          groupId: Number(classId),
-          studentId: Number(studentId),
+          groupId: classId,
+          studentId,
           month: formatYYYYMM(year, month),
         })
       )
+      return () => task.abort()
     }
-  }, [view, year, month])
+  }, [view, year, month, studentId, classId, dispatch])
 
-  if (studentLoading) {
+  if (!student) {
     return (
       <View style={styles.center}>
-        <ActivityIndicator size="large" />
-      </View>
-    )
-  }
-
-  if (studentError || !student) {
-    return (
-      <View style={styles.center}>
-        <Text>{studentError}</Text>
+        {studentError ? <Text>{studentError}</Text> : <ActivityIndicator size="large" />}
       </View>
     )
   }
 
   return (
     <View style={styles.container}>
-      {!shouldHideSidebar && <LeftSidebar />}
+      {!hideSidebar && <LeftSidebar />}
 
       <View style={styles.content}>
         <StatisticsHeader
@@ -272,8 +267,8 @@ const index = () => {
           visible={isExpModalVisible}
           onClose={() => setExpModalVisible(false)}
           studentName={student.name}
-          studentId={parsedStudentId}
-          classId={parsedClassId}
+          studentId={student.studentId}
+          classId={classId}
         />
 
         <WeeklyCalendar
@@ -310,7 +305,7 @@ const calculateAvg = (data: any[]) =>
       data.length
     ).toFixed(1)
 
-export default index
+export default TeacherStatisticsScreen
 
 const styles = StyleSheet.create({
   container: { flex: 1, flexDirection: 'row', backgroundColor: '#F3EED4' },
