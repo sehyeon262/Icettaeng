@@ -1,14 +1,14 @@
 import { configureStore, combineReducers } from '@reduxjs/toolkit';
 import { 
-  persistStore, 
+  createTransform,
+  persistStore,
   persistReducer, 
   FLUSH, REHYDRATE, PAUSE, PERSIST, PURGE, REGISTER 
 } from 'redux-persist';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { login } from '@react-native-seoul/kakao-login';
 
 import authReducer from './slices/authSlice'; 
-import themeReducer from './slices/themeSlice';
+import themeReducer, { restorePreferences, savePreferences } from './slices/themeSlice';
 import memberReducer from './slices/memberSlice';
 import signupReducer from './slices/signupSlice';
 import timeReducer from './slices/timeSlice';
@@ -33,10 +33,11 @@ const rootReducer = combineReducers({
 const persistConfig = {
   key: 'root',
   storage: AsyncStorage,
-  whitelist: ['theme']
+  whitelist: ['theme'],
+  transforms: [createTransform(savePreferences, restorePreferences, { whitelist: ['theme'] })],
 };
 
-const persistedReducer = persistReducer(persistConfig, rootReducer);
+const persistedReducer = persistReducer<ReturnType<typeof rootReducer>>(persistConfig, rootReducer);
 
 export const store = configureStore({
   reducer: persistedReducer,
