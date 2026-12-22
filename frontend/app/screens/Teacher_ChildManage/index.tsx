@@ -1,12 +1,9 @@
-import { StyleSheet, Text, View } from 'react-native'
-import { useState } from 'react'
+import { StyleSheet, View } from 'react-native'
 import LeftSidebar from 'app/components/Menu/LeftSidebar'
 import StudentGrid from './StudentGrid'
 import BackButton from 'app/components/Menu/BackButton'
-import { getStudentXp, StudentXpResponse } from '../../services/studentService'
 
-
-const index = () => {
+const TeacherChildManage = () => {
   return (
     <View style={styles.container}>
       <LeftSidebar />
@@ -16,7 +13,7 @@ const index = () => {
   )
 }
 
-export default index
+export default TeacherChildManage
 
 const styles = StyleSheet.create({
   container: {
