@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -11,12 +11,11 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { useDispatch, useSelector } from 'react-redux';
-import { useAppTheme } from '../../context/ThemeContext';
+import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import ClassProgressBar from '../../components/ClassProgressBar';
 import { RootState, AppDispatch } from '../../store/stores';
 import {
-  fetchAllCharacters,
-  fetchAllBackgrounds,
+  fetchThemes,
   equipTheme,
 } from '../../store/slices/themeSlice';
 import type { ThemeItem } from '../../store/slices/themeSlice';
@@ -38,11 +37,33 @@ const PAGE_WIDTH = CARD_WIDTH + GAP;
 type TabType = 'character' | 'theme';
 
 export default function ReusableGridScreen() {
-  const dispatch = useDispatch<AppDispatch>();
-  const { setTheme } = useAppTheme();
+  const studentId = useSelector((state: RootState) => state.auth.studentData?.studentId);
+  if (!studentId) {
+    return (
+      <ImageBackground source={background} style={styles.container}>
+        <Text style={styles.loadingText}>학생 정보를 확인할 수 없습니다. 다시 로그인해 주세요.</Text>
+      </ImageBackground>
+    );
+  }
+  return <ThemePicker key={studentId} studentId={studentId} />;
+}
 
+function ThemePicker({ studentId }: { studentId: number }) {
+  const dispatch = useDispatch<AppDispatch>();
+  const theme = useSelector((state: RootState) => state.theme);
   const [activeTab, setActiveTab] = useState<TabType>('character');
-  const [previewBackgroundId, setPreviewBackgroundId] = useState<number | null>(null);
+  const category = activeTab === 'character' ? 'CHARACTER' : 'BACKGROUND';
+  const own = studentId === theme.studentId;
+  const status = own ? theme.reads[category].status : 'idle';
+  const currentItems = activeTab === 'character' ? theme.allCharacters : theme.allBackgrounds;
+  const saving = own ? theme.saving : null;
+  const previewBackgroundId = activeTab === 'theme' && saving?.category === 'BACKGROUND'
+    ? saving.assetId : null;
+
+  useEffect(() => {
+    dispatch(fetchThemes({ category, studentId }));
+  }, [category, dispatch, studentId]);
+
   const [showLockModal, setShowLockModal] = useState(false);
   const [selectedLockedName, setSelectedLockedName] = useState('');
   const [popupPosition, setPopupPosition] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -50,121 +71,47 @@ export default function ReusableGridScreen() {
     character: useRef<ScrollView>(null),
     theme: useRef<ScrollView>(null),
   };
-  const scrollXRef = useRef<number>(0);
   const itemRefs = useRef<(View | null)[]>([]);
-  const isMounted = useRef(true);
   const lockModalTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastClickTimeRef = useRef<number>(0);
+  const popupVersion = useRef(0);
 
   const [offsets, setOffsets] = useState<Record<TabType, number>>({
     character: 0,
     theme: 0,
   });
 
-  const themeState = useSelector((state: RootState) => state.theme);
-  const allCharacters = themeState.allCharacters || [];
-  const allBackgrounds = themeState.allBackgrounds || [];
-  const loading = themeState.loading;
-  
-  const equippedCharacterId = themeState.equippedCharacterId;
-  const equippedBackgroundId = themeState.equippedBackgroundId;
-
-  const studentId = useSelector(
-    (state: RootState) => state.auth.studentData?.studentId
-  );
-
-  const [initialLoadComplete, setInitialLoadComplete] = useState(false);
-
-  useEffect(() => {
-    console.log('📊 [상태 확인]', {
-      activeTab,
-      equippedCharacterId,
-      equippedBackgroundId,
-      charactersCount: allCharacters.length,
-      backgroundsCount: allBackgrounds.length,
-      loading,
-      initialLoadComplete,
-    });
-  }, [activeTab, equippedCharacterId, equippedBackgroundId, allCharacters, allBackgrounds, loading, initialLoadComplete]);
-
-  useEffect(() => {
-    if (!studentId) return;
-    
-    const loadData = async () => {
-      if (activeTab === 'character' && allCharacters.length === 0) {
-        await dispatch(fetchAllCharacters(studentId));
-        setInitialLoadComplete(true);
-      } else if (activeTab === 'theme' && allBackgrounds.length === 0) {
-        await dispatch(fetchAllBackgrounds());
-        setInitialLoadComplete(true);
-      }
-    };
-    
-    loadData();
-  }, [dispatch, studentId, activeTab]);
-
-  useEffect(() => {
-    if (activeTab === 'character') {
-      setPreviewBackgroundId(null);
-    }
-    scrollXRef.current = 0;
-  }, [activeTab]);
-
   useEffect(() => {
     return () => {
-      isMounted.current = false;
+      popupVersion.current = -1;
+      if (lockModalTimeoutRef.current) clearTimeout(lockModalTimeoutRef.current);
     };
   }, []);
 
-  const currentItems: ThemeItem[] = useMemo(() => {
-    return activeTab === 'character' ? allCharacters : allBackgrounds;
-  }, [activeTab, allCharacters, allBackgrounds]);
-
-  const maxOffset = useMemo(() => {
-    const total = currentItems.length * CARD_WIDTH + (currentItems.length - 1) * GAP;
-    const visible = CARD_WIDTH * VISIBLE_ITEMS + GAP * (VISIBLE_ITEMS - 1);
-    return Math.max(0, total - visible);
-  }, [currentItems]);
-
-  const handleScroll = (e: any) => {
-    scrollXRef.current = e.nativeEvent.contentOffset.x;
-  };
-
-  const handleScrollEnd = (tab: TabType) => (e: any) => {
-    const x = e?.nativeEvent?.contentOffset?.x;
-    if (typeof x !== 'number') return;
-    setOffsets((prev) => ({ ...prev, [tab]: x }));
-    scrollXRef.current = x;
+  // key가 바뀌면 ScrollView가 다시 생성된다. 목록과 양쪽 화살표가 같은 위치를 읽는다.
+  const maxOffset = Math.max(0, (currentItems.length - VISIBLE_ITEMS) * PAGE_WIDTH);
+  const offset = Math.min(offsets[activeTab], maxOffset);
+  const handleScrollEnd = (tab: TabType) => (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const x = event.nativeEvent.contentOffset.x;
+    const next = Math.max(0, Math.min(x, maxOffset));
+    setOffsets(prev => ({ ...prev, [tab]: next }));
   };
 
   const moveScroll = (tab: TabType, direction: 'left' | 'right') => {
-    const current = offsets[tab];
-    let next = direction === 'left' ? current - PAGE_WIDTH : current + PAGE_WIDTH;
-    next = Math.max(0, Math.min(next, maxOffset));
-
+    const target = offset + (direction === 'left' ? -PAGE_WIDTH : PAGE_WIDTH);
+    const next = Math.max(0, Math.min(target, maxOffset));
     scrollRefs[tab].current?.scrollTo({ x: next, animated: true });
-    setOffsets((prev) => ({ ...prev, [tab]: next }));
+    setOffsets(prev => ({ ...prev, [tab]: next }));
   };
 
   const getImageSource = (item: ThemeItem, isSelected: boolean, isLocked: boolean) => {
-    const targetId = Number(item.assetUrl);
-    const localItem = itemData[targetId];
-
-    if (!localItem) {
-      console.warn(`⚠️ itemData에 ID ${targetId}가 없습니다.`);
-      return null;
-    }
-    
-    if (isLocked) return localItem.imageInactive;
-  
-    if (item.category === 'BACKGROUND') {
-      return localItem.imageInactive;
-    }
-    
-    return isSelected ? localItem.imageActive : localItem.imageInactive;
+    const localItem = itemData[item.assetId];
+    if (!localItem) return null;
+    return !isLocked && item.category === 'CHARACTER' && isSelected
+      ? localItem.imageActive : localItem.imageInactive;
   };
 
   const hideLockModal = () => {
+    popupVersion.current++;
     if (lockModalTimeoutRef.current) {
       clearTimeout(lockModalTimeoutRef.current);
       lockModalTimeoutRef.current = null;
@@ -173,13 +120,10 @@ export default function ReusableGridScreen() {
   };
 
   const handleLockedClick = (name: string, index: number) => {
-    const now = Date.now();
-    lastClickTimeRef.current = now;
     hideLockModal();
-
+    const click = popupVersion.current;
     itemRefs.current[index]?.measure((x, y, width, height, pageX, pageY) => {
-      if (!isMounted.current) return;
-      if (lastClickTimeRef.current !== now) return;
+      if (popupVersion.current !== click) return;
 
       // pageX, pageY: 화면 기준 절대 좌표
       setPopupPosition({ x: pageX + width / 2, y: pageY });
@@ -187,80 +131,19 @@ export default function ReusableGridScreen() {
       setShowLockModal(true);
 
       lockModalTimeoutRef.current = setTimeout(() => {
-        if (isMounted.current) setShowLockModal(false);
+        if (popupVersion.current === click) setShowLockModal(false);
       }, 4000);
     });
   };
 
-  const handleSelect = async (item: ThemeItem) => {
+  const handleSelect = (item: ThemeItem) => {
     hideLockModal();
-
-    if (!studentId) {
-      console.error('❌ studentId가 없습니다.');
-      return;
-    }
-
-    const targetId = Number(item.assetUrl);
-    const currentEquippedId = item.category === 'CHARACTER' ? equippedCharacterId : equippedBackgroundId;
-    
-    console.log(`👆 [클릭] ${item.category} 선택! ID: ${targetId}, 현재 장착된 ID: ${currentEquippedId}`);
-
-    if (currentEquippedId === targetId) {
-      console.log('ℹ️ 이미 장착된 아이템입니다. 서버 요청 스킵.');
-      return;
-    }
-
-    try {
-      if (item.category === 'BACKGROUND') {
-        setPreviewBackgroundId(targetId);
-      }
-
-      await dispatch(
-        equipTheme({
-          id: targetId,
-          category: item.category,
-          studentId,
-        })
-      ).unwrap();
-
-      if (!isMounted.current) return;
-
-      console.log(`✅ [완료] ${item.category} ID: ${targetId} 장착 완료`);
-    } catch (e: any) {
-      if (!isMounted.current) return;
-
-      console.error('❌ 장착 실패 - 상세 정보:', {
-        message: e?.message,
-        status: e?.response?.status,
-        data: e?.response?.data,
-        category: item.category,
-        targetId,
-      });
-      
-      if (item.category === 'BACKGROUND') {
-        setPreviewBackgroundId(equippedBackgroundId);
-      }
-    }
+    dispatch(equipTheme({ id: item.id, category: item.category, studentId }));
   };
 
-  if (loading || currentItems.length === 0) {
-    return (
-      <ImageBackground source={background} style={styles.container}>
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color="#C9A227" />
-          <Text style={styles.loadingText}>테마 로딩 중...</Text>
-        </View>
-      </ImageBackground>
-    );
-  }
-
-  const previewCharacter = equippedCharacterId !== null 
-    ? allCharacters.find((c) => Number(c.assetUrl) === equippedCharacterId)
-    : null;
-  const previewItem = previewCharacter ? itemData[Number(previewCharacter.assetUrl)] : null;
-
-  const isLeftDisabled = offsets[activeTab] <= 0;
-  const isRightDisabled = offsets[activeTab] >= maxOffset - 1;
+  const previewItem = own && theme.equippedCharacterId ? itemData[theme.equippedCharacterId] : null;
+  const isLeftDisabled = offset <= 0;
+  const isRightDisabled = offset >= maxOffset - 1;
 
   return (
     <ImageBackground source={background} style={styles.container}>
@@ -287,85 +170,99 @@ export default function ReusableGridScreen() {
           </Text>
         </View>
 
-        <View style={styles.carouselWrapper}>
-          {activeTab === 'character' && (
-            <Pressable
-              style={[styles.arrowBtn, isLeftDisabled && styles.arrowBtnDisabled]}
-              onPress={() => { if (!isLeftDisabled) { moveScroll(activeTab, 'left'); hideLockModal(); } }}
-              disabled={isLeftDisabled}
-            >
-              <Text style={[styles.arrowText, isLeftDisabled && styles.arrowTextDisabled]}>◀</Text>
-            </Pressable>
-          )}
-
-          <View style={styles.scrollViewContainer}>
-            <ScrollView
-              key={activeTab}
-              horizontal
-              ref={scrollRefs[activeTab]}
-              showsHorizontalScrollIndicator={false}
-              snapToInterval={PAGE_WIDTH}
-              decelerationRate="fast"
-              contentContainerStyle={styles.scrollContent}
-              onScroll={handleScroll}
-              scrollEventThrottle={16}
-              onMomentumScrollEnd={handleScrollEnd(activeTab)}
-              onScrollEndDrag={handleScrollEnd(activeTab)}
-            >
-              {currentItems.map((item, index) => {
-                const targetId = Number(item.assetUrl);       
-                const currentEquippedId = item.category === 'CHARACTER' 
-                  ? equippedCharacterId 
-                  : equippedBackgroundId;
-
-                const isSelected = currentEquippedId !== null && currentEquippedId === targetId;
-                const isLocked = !item.unlocked;
-
-                if (index === 0) {
-                  console.log(`🎯 [렌더링/탭:${activeTab}] 장착ID=${currentEquippedId}, 첫카드ID=${targetId}, 선택됨=${isSelected}`);
-                }
-
-                return (
-                  <Pressable
-                    key={`${item.category}-${targetId}-${index}`}
-                    ref={(el) => { itemRefs.current[index] = el; }}
-                    onPress={() => isLocked ? handleLockedClick(item.name, index) : handleSelect(item)}
-                    style={[styles.card, isSelected && styles.selectedCard]}
-                  >
-                    <View style={styles.imageWrapper}>
-                      <Image
-                        source={getImageSource(item, isSelected, isLocked)}
-                        style={[
-                          item.category === 'CHARACTER' ? styles.charImage : styles.bgFullImage,
-                          isLocked && styles.silhouetteImage,
-                        ]}
-                        resizeMode={item.category === 'BACKGROUND' ? 'cover' : 'contain'}
-                      />
-                      {isLocked && (
-                        <View style={styles.lockOverlay}>
-                          <Text style={styles.lockText}>🔒</Text>
-                        </View>
-                      )}
-                    </View>
-                    <Text style={[styles.cardText, isSelected && styles.selectedText]}>
-                      {item.name}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
+        {saving && (
+          <Text style={styles.notice} accessibilityLiveRegion="polite">
+            {saving.category === 'CHARACTER' ? '캐릭터' : '배경'} 저장 중…
+          </Text>
+        )}
+        {own && theme.saveError && <Text style={styles.notice} accessibilityRole="alert">{theme.saveError}</Text>}
+        {status === 'idle' || status === 'loading' ? (
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator size="large" color="#C9A227" />
+            <Text style={styles.loadingText}>목록을 불러오는 중입니다.</Text>
           </View>
-
-          {activeTab === 'character' && (
-            <Pressable
-              style={[styles.arrowBtn, isRightDisabled && styles.arrowBtnDisabled]}
-              onPress={() => { if (!isRightDisabled) { moveScroll(activeTab, 'right'); hideLockModal(); } }}
-              disabled={isRightDisabled}
-            >
-              <Text style={[styles.arrowText, isRightDisabled && styles.arrowTextDisabled]}>▶</Text>
+        ) : status === 'error' || currentItems.length === 0 ? (
+          <View style={styles.loadingContainer}>
+            <Text style={styles.loadingText}>
+              {status === 'error' ? '목록을 불러오지 못했습니다.' : '표시할 항목이 없습니다.'}
+            </Text>
+            <Pressable style={styles.topBtn} onPress={() => dispatch(fetchThemes({ studentId, category }))}>
+              <Text style={styles.topBtnText}>다시 조회</Text>
             </Pressable>
-          )}
-        </View>
+          </View>
+        ) : (
+          <View style={styles.carouselWrapper}>
+            {activeTab === 'character' && (
+              <Pressable
+                style={[styles.arrowBtn, isLeftDisabled && styles.arrowBtnDisabled]}
+                onPress={() => { if (!isLeftDisabled) { moveScroll(activeTab, 'left'); hideLockModal(); } }}
+                disabled={isLeftDisabled}
+              >
+                <Text style={[styles.arrowText, isLeftDisabled && styles.arrowTextDisabled]}>◀</Text>
+              </Pressable>
+            )}
+
+            <View style={styles.scrollViewContainer}>
+              <ScrollView
+                key={activeTab}
+                horizontal
+                ref={scrollRefs[activeTab]}
+                showsHorizontalScrollIndicator={false}
+                snapToInterval={PAGE_WIDTH}
+                decelerationRate="fast"
+                contentContainerStyle={styles.scrollContent}
+                contentOffset={{ x: offset, y: 0 }}
+                onMomentumScrollEnd={handleScrollEnd(activeTab)}
+                onScrollEndDrag={handleScrollEnd(activeTab)}
+              >
+                {currentItems.map((item, index) => {
+                  const isSelected = item.equipped;
+                  const isLocked = !item.unlocked;
+
+                  return (
+                    <Pressable
+                      key={`${item.category}-${item.id}`}
+                      disabled={!!saving}
+                      accessibilityState={{ selected: isSelected, disabled: !!saving }}
+                      ref={(el) => { itemRefs.current[index] = el; }}
+                      onPress={() => isLocked ? handleLockedClick(item.name, index) : handleSelect(item)}
+                      style={[styles.card, isSelected && styles.selectedCard]}
+                    >
+                      <View style={styles.imageWrapper}>
+                        <Image
+                          source={getImageSource(item, isSelected, isLocked)}
+                          style={[
+                            item.category === 'CHARACTER' ? styles.charImage : styles.bgFullImage,
+                            isLocked && styles.silhouetteImage,
+                          ]}
+                          resizeMode={item.category === 'BACKGROUND' ? 'cover' : 'contain'}
+                        />
+                        {isLocked && (
+                          <View style={styles.lockOverlay}>
+                            <Text style={styles.lockText}>🔒</Text>
+                          </View>
+                        )}
+                      </View>
+                      <Text style={[styles.cardText, isSelected && styles.selectedText]}>
+                        {item.name}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+
+            {activeTab === 'character' && (
+              <Pressable
+                style={[styles.arrowBtn, isRightDisabled && styles.arrowBtnDisabled]}
+                onPress={() => { if (!isRightDisabled) { moveScroll(activeTab, 'right'); hideLockModal(); } }}
+                disabled={isRightDisabled}
+              >
+                <Text style={[styles.arrowText, isRightDisabled && styles.arrowTextDisabled]}>▶</Text>
+              </Pressable>
+            )}
+          </View>
+        )}
       </View>
 
       <View style={styles.previewArea}>
@@ -376,11 +273,11 @@ export default function ReusableGridScreen() {
             resizeMode="contain"
           />
         )}
-        <ClassProgressBar
+        {own && <ClassProgressBar
           targetMinutes={1}
           showSubImages={false}
           previewBackgroundId={previewBackgroundId}
-        />
+        />}
       </View>
 
       {showLockModal && (
@@ -410,8 +307,11 @@ export default function ReusableGridScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
 
+  notice: { paddingHorizontal: 20, paddingBottom: 8, color: '#73371D', textAlign: 'center' },
+
   loadingContainer: {
-    flex: 1,
+    minHeight: 155,
+    gap: 12,
     justifyContent: 'center',
     alignItems: 'center',
   },
