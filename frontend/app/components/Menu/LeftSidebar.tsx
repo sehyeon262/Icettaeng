@@ -4,7 +4,6 @@ import DraggableFlatList from 'react-native-draggable-flatlist'
 import { useDispatch, useSelector } from 'react-redux';
 import { AppDispatch, RootState } from '../../store/stores';
 import { addClass, resetStatus, fetchClasses, fetchClassDetail, deleteClass } from '../../store/slices/classSlice';
-import { clearStudents } from '../../store/slices/memberSlice'; 
 
 const LeftSidebar = () => {
   const dispatch = useDispatch<AppDispatch>();
@@ -18,7 +17,7 @@ const LeftSidebar = () => {
   // 1. 초기 로드
   useEffect(() => {
     dispatch(fetchClasses());
-  }, []);
+  }, [dispatch]);
 
   // 2. 목록 업데이트
   useEffect(() => {
@@ -44,7 +43,7 @@ const LeftSidebar = () => {
       Alert.alert('오류', errorMessage);
       dispatch(resetStatus());
     }
-  }, [success, error]);
+  }, [success, error, dispatch]);
 
   const handleAddClass = () => {
     if (!grade || !classNum) {
@@ -57,7 +56,7 @@ const LeftSidebar = () => {
     }));
   };
 
-  // 학급 삭제 시 학생 목록도 즉시 비움
+  // 선택한 반의 삭제가 확정되면 StudentGrid에서 명단을 비운다.
   const handleDeleteClass = (classId: number, className: string) => {
     Alert.alert(
       "반 삭제",
@@ -67,12 +66,7 @@ const LeftSidebar = () => {
         { 
           text: "삭제", 
           style: "destructive", 
-          onPress: () => {
-            // 1. 백엔드에 학급 삭제 요청
-            dispatch(deleteClass(classId));
-            // 2. 프론트엔드 학생 목록 상태 즉시 초기화
-            dispatch(clearStudents());
-          }
+          onPress: () => { dispatch(deleteClass(classId)); }
         }
       ]
     );
