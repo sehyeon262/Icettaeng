@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   StyleSheet,
   Text,
@@ -9,45 +9,11 @@ import {
   ScrollView,
 } from "react-native";
 import { Star } from "lucide-react-native";
-import { giveStudentXp, getStudentXp, getStudentLogs } from "../../services/studentService";
-
-const formatDateTime = (
-  createdAt?: string,
-  date?: string,
-  startTime?: string | null
-) => {
-  let d: Date;
-
-  if (createdAt) {
-    // "2026-01-30 15:36:44" → ISO 변환
-    d = new Date(createdAt.replace(" ", "T"));
-  } else if (date) {
-    d = new Date(`${date}T${startTime ?? "00:00:00"}`);
-  } else {
-    return "";
-  }
-
-  if (isNaN(d.getTime())) return "";
-
-
-  const today = new Date();
-  const yesterday = new Date();
-  yesterday.setDate(today.getDate() - 1);
-
-  const isToday = d.toDateString() === today.toDateString();
-  const isYesterday = d.toDateString() === yesterday.toDateString();
-
-  const hour = d.getHours();
-  const minute = d.getMinutes().toString().padStart(2, "0");
-  const ampm = hour < 12 ? "오전" : "오후";
-  const displayHour = hour % 12 || 12;
-
-  if (isToday) return `오늘, ${ampm} ${displayHour}:${minute}`;
-  if (isYesterday) return `어제, ${ampm} ${displayHour}:${minute}`;
-
-  return `${d.getMonth() + 1}월 ${d.getDate()}일, ${ampm} ${displayHour}:${minute}`;
-};
-
+import {
+  giveStudentXp, getStudentXp, getStudentLogs,
+  type StudentLogResponse, type StudentXpResponse,
+} from "../../services/studentService";
+import { describeLog, grantError, logDate } from "./xpModel";
 
 interface ExpModalProps {
   visible: boolean;
@@ -57,172 +23,128 @@ interface ExpModalProps {
   classId: number;
 }
 
-interface StudentLogResponse {
-  logId: number;
-  createdAt?: string;
-  date?: string;
-  startTime?: string | null;
-  subject?: string | null;
-  classNo: number;
-  earnedXp?: number;
-  xp?: number;
-  focusRate?: number | null;
-  reason?: string | null;
+type Phase = "loading" | "loadError" | "ready" | "granting" | "refreshing" | "historyError" | "unknown";
+
+export default function ExpModal({ visible, ...props }: ExpModalProps) {
+  if (!visible) return null;
+  // Closing or changing the student discards the form and all pending view state.
+  return <XpPanel key={`${props.classId}:${props.studentId}`} {...props} />;
 }
 
-interface HistoryItem {
-  id: number;
-  dateText: string;
-  description: string;
-}
-
-const ExpModal = ({
-  visible,
-  onClose,
-  studentName,
-  studentId,
-  classId,
-}: ExpModalProps) => {
+function XpPanel({ onClose, studentName, studentId, classId }: Omit<ExpModalProps, "visible">) {
   const [amount, setAmount] = useState("");
   const [inputReason, setInputReason] = useState("");
-
-  const [currentXp, setCurrentXp] = useState(0);
-  const [currentLevel, setCurrentLevel] = useState(0);
-  const [history, setHistory] = useState<HistoryItem[]>([]);
-
-  const maxExp = 3000;
-  const progressPercent = Math.min((currentXp / maxExp) * 100, 100);
-
-
-  const formatHistory = (logs: StudentLogResponse[]): HistoryItem[] =>
-    logs.map((log) => {
-      const timeText = formatDateTime(
-        log.createdAt,
-        log.date,
-        log.startTime
-      );
-
-      // 경험치 부여 로그
-      if (log.classNo === 0) {
-        const xpValue = log.earnedXp ?? log.xp ?? 0;
-
-        return {
-          id: log.logId,
-          dateText: timeText,
-          description: `특별 보상 (교사) | +${xpValue} 경험치 (수동${log.reason ? ` - ${log.reason}` : ""})`,
-        };
-      }
-
-      // 수업 로그
-      if (log.focusRate !== null && log.focusRate !== undefined) {
-        const bonus =
-          log.focusRate >= 90 ? "수업 집중 보너스" : "수업 집중도";
-
-        return {
-          id: log.logId,
-          dateText: timeText,
-          description: `${log.subject ?? "수업"} | ${bonus} ${log.focusRate
-            }%`,
-        };
-      }
-
-      return {
-        id: log.logId,
-        dateText: timeText,
-        description: "기록",
-      };
-    });
-
-
-  // 경험치 & 레벨 조회
-  const fetchXpInfo = async () => {
-    try {
-      const data = await getStudentXp(classId, studentId);
-      setCurrentXp(data.currentXp);
-      setCurrentLevel(data.currentLevel);
-    } catch (e) {
-      console.error("XP 조회 실패:", e);
-    }
-  };
+  const [xp, setXp] = useState<StudentXpResponse | null>(null);
+  const [history, setHistory] = useState<StudentLogResponse[]>([]);
+  const [phase, setPhase] = useState<Phase>("loading");
+  const [notice, setNotice] = useState("");
+  const [reload, setReload] = useState(0);
+  const pending = useRef(false);
+  const mounted = useRef(false);
 
   useEffect(() => {
-    if (!visible) return;
-
-    setAmount("");
-    setInputReason("");
-    fetchXpInfo();
-
-    const fetchHistory = async () => {
-      try {
-        const logs = await getStudentLogs(classId, studentId);
-        setHistory(formatHistory(logs));
-      } catch (e) {
-        console.error("학생 전체 기록 조회 실패:", e);
-      }
+    let active = true;
+    mounted.current = true;
+    Promise.all([getStudentXp(classId, studentId), getStudentLogs(classId, studentId)])
+      .then(([data, logs]) => {
+        if (!active) return;
+        setXp(data);
+        setHistory(logs);
+        setPhase("ready");
+      })
+      .catch(() => {
+        if (active) setPhase("loadError");
+      });
+    return () => {
+      active = false;
+      mounted.current = false;
     };
+  }, [classId, studentId, reload]);
 
-    fetchHistory();
-  }, [visible]);
-
-
-  // 경험치 부여
-  const handleGiveXp = async () => {
-    const parsedAmount = Number(amount);
-
-    if (!parsedAmount || parsedAmount <= 0) {
-      alert("경험치는 1 이상 입력해주세요");
-      return;
-    }
-
-    if (!inputReason.trim()) {
-      alert("경험치 부여 사유를 입력해주세요");
-      return;
-    }
-
+  // A history failure after a successful PATCH must never repeat the grant.
+  const refreshHistory = async () => {
+    setPhase("refreshing");
     try {
-      await giveStudentXp(
-        classId,
-        studentId,
-        parsedAmount,
-        inputReason.trim()
-      );
-
-      await fetchXpInfo();
       const logs = await getStudentLogs(classId, studentId);
-      setHistory(formatHistory(logs));
-
-      onClose();
-    } catch (e) {
-      console.error("XP 부여 실패:", e);
-      alert("경험치 부여 실패");
+      if (!mounted.current) return;
+      setHistory(logs);
+      setPhase("ready");
+    } catch {
+      if (mounted.current) setPhase("historyError");
     }
   };
 
+  const handleGiveXp = async () => {
+    if (!xp || phase !== "ready" || pending.current) return;
+    const error = grantError(amount, inputReason, xp.currentXp);
+    if (error) {
+      setNotice(error);
+      return;
+    }
+
+    // React may not have rendered the disabled button before the next press.
+    pending.current = true;
+    setPhase("granting");
+    setNotice("");
+    try {
+      const result = await giveStudentXp(classId, studentId, Number(amount), inputReason.trim());
+      if (!mounted.current) return;
+      setXp(result);
+      setAmount("");
+      setInputReason("");
+      setNotice("지급 완료");
+      await refreshHistory();
+    } catch (error) {
+      if (!mounted.current) return;
+      const status = (error as { response?: { status?: number } })?.response?.status;
+      if (status && [400, 401, 403, 404, 422].includes(status)) {
+        setNotice("경험치 지급이 거절되었습니다.");
+        setPhase("ready");
+      } else {
+        // A missing response cannot tell us whether the server committed.
+        setXp(null);
+        setHistory([]);
+        setAmount("");
+        setInputReason("");
+        setNotice("지급 결과를 확인하지 못했습니다. 기록을 먼저 확인해 주세요.");
+        setPhase("unknown");
+      }
+    } finally {
+      pending.current = false;
+    }
+  };
+
+  const canGrant = phase === "ready";
+  const close = () => {
+    if (!pending.current) onClose();
+  };
+  const readAgain = () => {
+    if (phase === "historyError") {
+      void refreshHistory();
+    } else {
+      setPhase("loading");
+      setReload((value) => value + 1);
+    }
+  };
 
   return (
-    <Modal animationType="fade" transparent visible={visible}>
+    <Modal animationType="fade" transparent visible onRequestClose={close}>
       <View style={styles.overlay}>
         <View style={styles.modalContainer}>
-          {/* 헤더 */}
           <View style={styles.header}>
             <Text style={styles.headerTitle}>경험치 관리</Text>
             <Star size={16} color="#FFF" fill="#FFF" />
           </View>
 
           <View style={styles.contentBody}>
-            {/* 좌측 */}
             <View style={styles.leftPanel}>
               <View style={styles.studentBadge}>
                 <Text style={styles.studentText}>
-                  학생 : {studentName} | Lv.{currentLevel}
+                  학생 : {studentName}{xp ? ` | Lv.${xp.currentLevel}` : ""}
                 </Text>
               </View>
-
               <View style={styles.formBox}>
-                <Text style={styles.formLabel}>
-                  관리자 작업: 경험치 부여
-                </Text>
-
+                <Text style={styles.formLabel}>관리자 작업: 경험치 부여</Text>
                 <View style={styles.inputRow}>
                   <Text style={styles.inputLabel}>경험치 :</Text>
                   <View style={styles.inputWrapper}>
@@ -230,12 +152,12 @@ const ExpModal = ({
                       style={styles.textInput}
                       placeholder="경험치를 입력하세요"
                       value={amount}
+                      editable={canGrant}
                       onChangeText={setAmount}
                       keyboardType="numeric"
                     />
                   </View>
                 </View>
-
                 <View style={styles.inputRow}>
                   <Text style={styles.inputLabel}>이유 :</Text>
                   <View style={styles.inputWrapper}>
@@ -243,68 +165,52 @@ const ExpModal = ({
                       style={styles.textInput}
                       placeholder="사유를 입력하세요"
                       value={inputReason}
+                      editable={canGrant}
                       onChangeText={setInputReason}
                     />
                   </View>
                 </View>
-
                 <View style={styles.formActions}>
                   <TouchableOpacity
-                    style={styles.grantButton}
+                    style={[styles.grantButton, !canGrant && styles.disabled]}
+                    accessibilityRole="button"
+                    disabled={!canGrant}
                     onPress={handleGiveXp}
                   >
                     <Text style={styles.grantButtonText}>
-                      경험치 부여
+                      {phase === "granting" ? "지급 중…" : "경험치 부여"}
                     </Text>
                   </TouchableOpacity>
                 </View>
               </View>
             </View>
 
-            {/* 우측 */}
             <View style={styles.rightPanel}>
-              <View style={styles.progressBarContainer}>
-                <View style={styles.progressBarTracker}>
-                  <View
-                    style={[
-                      styles.progressBarFill,
-                      { width: `${progressPercent}%` },
-                    ]}
-                  />
-                  <Text style={styles.progressText}>
-                    {currentXp} / {maxExp} 경험치
-                  </Text>
-                </View>
-                <Star
-                  size={20}
-                  color="#7FA864"
-                  fill="#7FA864"
-                  style={{ marginLeft: 5 }}
-                />
+              <View style={styles.total}>
+                <Star size={18} color="#526D40" fill="#526D40" />
+                <Text style={styles.studentText}>
+                  {xp ? `${xp.currentXp} 경험치` : phase === "loading" ? "경험치 확인 중" : "경험치 확인 필요"}
+                </Text>
               </View>
-
               <View style={styles.historyContainer}>
-                <View style={styles.historyHeader}>
-                  <Text style={styles.historyTitle}>
-                    경험치 기록
-                  </Text>
-                </View>
-
-                <ScrollView showsVerticalScrollIndicator={false}>
-                  {history.length === 0 && (
-                    <Text style={styles.historyDesc}>
-                      기록이 없습니다.
-                    </Text>
+                <Text style={styles.historyTitle}>경험치 기록</Text>
+                <ScrollView>
+                  {phase === "loading" && <Text>경험치와 기록을 불러오는 중입니다.</Text>}
+                  {phase === "loadError" && <Text>경험치와 기록을 불러오지 못했습니다.</Text>}
+                  {phase === "refreshing" && <Text>지급 기록을 확인하고 있습니다.</Text>}
+                  {phase === "historyError" && <Text>지급 기록을 불러오지 못했습니다.</Text>}
+                  {["loadError", "historyError", "unknown"].includes(phase) && (
+                    <TouchableOpacity accessibilityRole="button" onPress={readAgain}>
+                      <Text style={styles.retry}>
+                        {phase === "historyError" ? "기록 다시 조회" : "상태 다시 조회"}
+                      </Text>
+                    </TouchableOpacity>
                   )}
-
-                  {history.map((item) => (
-                    <View key={item.id} style={styles.historyItem}>
-                      <Text style={styles.historyDate}>
-                        {item.dateText}
-                      </Text>
-                      <Text style={styles.historyDesc}>
-                        {item.description}
-                      </Text>
+                  {canGrant && history.length === 0 && <Text>기록이 없습니다.</Text>}
+                  {canGrant && history.map((item) => (
+                    <View key={item.logId} style={styles.historyItem}>
+                      <Text style={styles.historyDate}>{logDate(item)}</Text>
+                      <Text style={styles.historyDesc}>{describeLog(item)}</Text>
                     </View>
                   ))}
                 </ScrollView>
@@ -312,23 +218,21 @@ const ExpModal = ({
             </View>
           </View>
 
-
-          {/* 푸터 */}
           <View style={styles.footer}>
+            <Text style={styles.notice} accessibilityLiveRegion="polite">{notice}</Text>
             <TouchableOpacity
               style={[styles.footerButton, styles.cancelButton]}
-              onPress={onClose}
+              disabled={phase === "granting" || phase === "refreshing"}
+              onPress={close}
             >
-              <Text style={styles.footerButtonText}>취소</Text>
+              <Text style={styles.footerButtonText}>닫기</Text>
             </TouchableOpacity>
           </View>
         </View>
       </View>
     </Modal>
   );
-};
-
-export default ExpModal;
+}
 
 const styles = StyleSheet.create({
   overlay: {
@@ -460,33 +364,18 @@ const styles = StyleSheet.create({
     gap: 10,
   },
 
-  progressBarContainer: {
+  total: {
     flexDirection: "row",
     alignItems: "center",
-  },
-
-  progressBarTracker: {
-    flex: 1,
-    height: 24,
-    backgroundColor: "#E0E0E0",
+    gap: 8,
+    padding: 10,
     borderRadius: 12,
-    overflow: "hidden",
-    justifyContent: "center",
+    backgroundColor: "#EAEFDF",
   },
 
-  progressBarFill: {
-    height: "100%",
-    backgroundColor: "#7FA864",
-  },
-
-  progressText: {
-    position: "absolute",
-    width: "100%",
-    textAlign: "center",
-    color: "#FFF",
-    fontWeight: "bold",
-    fontSize: 12,
-  },
+  disabled: { opacity: 0.55 },
+  notice: { flexShrink: 1, color: "#5D4037", fontWeight: "bold" },
+  retry: { fontWeight: "bold", color: "#526D40", paddingVertical: 10 },
 
   historyContainer: {
     flex: 1,
@@ -495,13 +384,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#E0E0E0",
     padding: 10,
-  },
-
-  historyHeader: {
-    marginBottom: 8,
-    paddingBottom: 5,
-    borderBottomWidth: 1,
-    borderBottomColor: "#EEE",
+    gap: 8,
   },
 
   historyTitle: {
@@ -528,6 +411,8 @@ const styles = StyleSheet.create({
 
   footer: {
     flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
     justifyContent: "center",
     padding: 15,
     borderTopWidth: 1,
